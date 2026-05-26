@@ -1,0 +1,555 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Real-Time Quiz</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.socket.io/4.6.1/socket.io.min.js"></script>
+  <script src="https://unpkg.com/react@18.2.0/umd/react.development.js"></script>
+  <script src="https://unpkg.com/react-dom@18.2.0/umd/react-dom.development.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    body { background: #f3f4f6; }
+    .loader { border-top-color: #3498db; animation: spin 1s ease-in-out infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+  const { useState, useEffect, useRef, useCallback } = React;
+
+  const API_URL = window.location.origin;
+
+  // ─── Все компоненты ВЫНЕСЕНЫ за пределы App ───────────────────────────────
+
+  const Leaderboard = ({ data }) => (
+    <table className="w-full mt-2">
+      <tbody>
+        {data.slice(0, 10).map((p, idx) => (
+          <tr key={idx}>
+            <td>{idx + 1}. </td>
+            <td>{p.name}</td>
+            <td className="text-right">{p.score}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+
+  const Login = ({ onLogin, onRegister }) => {
+    const [email, setEmail] = useState('');
+    const [password, setPassword] = useState('');
+    const [name, setName] = useState('');
+    const [role, setRole] = useState('participant');
+    const [isRegister, setIsRegister] = useState(false);
+    const submit = () => {
+      if (isRegister) onRegister(email, password, name, role);
+      else onLogin(email, password);
+    };
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-100">
+        <div className="bg-white p-8 rounded shadow w-96">
+          <h2 className="text-2xl mb-4">{isRegister ? 'Register' : 'Login'}</h2>
+          <input className="border p-2 w-full mb-2" placeholder="Email" value={email} onChange={e => setEmail(e.target.value)} />
+          <input className="border p-2 w-full mb-2" type="password" placeholder="Password" value={password} onChange={e => setPassword(e.target.value)} />
+          {isRegister && (
+            <>
+              <input className="border p-2 w-full mb-2" placeholder="Name" value={name} onChange={e => setName(e.target.value)} />
+              <select className="border p-2 w-full mb-2" value={role} onChange={e => setRole(e.target.value)}>
+                <option value="participant">Participant</option>
+                <option value="organizer">Organizer</option>
+              </select>
+            </>
+          )}
+          <button onClick={submit} className="bg-blue-500 text-white p-2 w-full rounded">{isRegister ? 'Register' : 'Login'}</button>
+          <p className="mt-2 text-center cursor-pointer text-blue-600" onClick={() => setIsRegister(!isRegister)}>
+            {isRegister ? 'Back to Login' : 'Create account'}
+          </p>
+        </div>
+      </div>
+    );
+  };
+
+  const QuizCreator = ({ token, apiUrl, onBack, onSaved }) => {
+    const [title, setTitle] = useState('');
+    const [category, setCategory] = useState('');
+    const [timePerQuestion, setTimePerQuestion] = useState(30);
+    const [questions, setQuestions] = useState([]);
+    const [currentQ, setCurrentQ] = useState({ text: '', type: 'single', points: 1, options: [{ text: '', isCorrect: false }], imageUrl: '' });
+
+    const addOption = () => setCurrentQ({ ...currentQ, options: [...currentQ.options, { text: '', isCorrect: false }] });
+    const updateOption = (idx, field, val) => {
+      const newOpts = [...currentQ.options];
+      newOpts[idx][field] = val;
+      setCurrentQ({ ...currentQ, options: newOpts });
+    };
+    const addQuestion = () => {
+      setQuestions([...questions, { ...currentQ, options: currentQ.options.map((o, i) => ({ ...o, order: i })) }]);
+      setCurrentQ({ text: '', type: 'single', points: 1, options: [{ text: '', isCorrect: false }], imageUrl: '' });
+    };
+    const saveQuiz = async () => {
+      const res = await fetch(`${apiUrl}/api/quiz`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+        body: JSON.stringify({ title, category, timePerQuestion, questions })
+      });
+      if (res.ok) { alert('Quiz created!'); onSaved(); }
+      else alert('Error');
+    };
+    const uploadImage = async (file) => {
+      const formData = new FormData();
+      formData.append('image', file);
+      const res = await fetch(`${apiUrl}/api/upload`, { method: 'POST', headers: { 'Authorization': `Bearer ${token}` }, body: formData });
+      const data = await res.json();
+      setCurrentQ({ ...currentQ, imageUrl: data.url });
+    };
+
+    return (
+      <div className="p-4 bg-white rounded shadow max-w-2xl mx-auto">
+        <button onClick={onBack} className="text-blue-500 mb-2">← Back</button>
+        <h2 className="text-xl font-bold">Create New Quiz</h2>
+        <input className="border p-2 m-1 w-full" placeholder="Title" value={title} onChange={e => setTitle(e.target.value)} />
+        <input className="border p-2 m-1 w-full" placeholder="Category" value={category} onChange={e => setCategory(e.target.value)} />
+        <input className="border p-2 m-1 w-full" type="number" placeholder="Seconds per question" value={timePerQuestion} onChange={e => setTimePerQuestion(e.target.value)} />
+        <div className="border-t mt-4 pt-2">
+          <h3>Current Question</h3>
+          <input placeholder="Question text" value={currentQ.text} onChange={e => setCurrentQ({ ...currentQ, text: e.target.value })} className="border p-1 m-1 w-full" />
+          <input type="file" onChange={e => uploadImage(e.target.files[0])} className="m-1" />
+          {currentQ.imageUrl && <img src={currentQ.imageUrl} className="h-20" />}
+          <select value={currentQ.type} onChange={e => setCurrentQ({ ...currentQ, type: e.target.value })} className="border p-1 m-1">
+            <option value="single">Single choice</option>
+            <option value="multiple">Multiple choice</option>
+          </select>
+          <input placeholder="Points" type="number" value={currentQ.points} onChange={e => setCurrentQ({ ...currentQ, points: parseInt(e.target.value) })} className="border p-1 m-1" />
+          <div>Options:</div>
+          {currentQ.options.map((opt, idx) => (
+            <div key={idx} className="flex gap-2 m-1">
+              <input placeholder="Option text" value={opt.text} onChange={e => updateOption(idx, 'text', e.target.value)} className="border p-1 flex-1" />
+              <label className="flex items-center">
+                <input type="checkbox" checked={opt.isCorrect} onChange={e => updateOption(idx, 'isCorrect', e.target.checked)} /> Correct
+              </label>
+            </div>
+          ))}
+          <button onClick={addOption} className="bg-gray-300 p-1 m-1">+ Add Option</button>
+          <button onClick={addQuestion} className="bg-green-500 text-white p-2 m-2">Add Question</button>
+        </div>
+        <div>Questions added: {questions.length}</div>
+        <button onClick={saveQuiz} className="bg-blue-600 text-white p-2 rounded mt-2">Save Quiz</button>
+      </div>
+    );
+  };
+
+  const JoinRoom = ({ onJoin, onBack }) => {
+    const [code, setCode] = useState('');
+    return (
+      <div className="p-6">
+        <button onClick={onBack} className="mb-4 text-blue-500">← Back</button>
+        <div className="bg-white p-6 rounded shadow max-w-md mx-auto">
+          <h2 className="text-xl mb-4">Enter Room Code</h2>
+          <input className="border p-2 w-full mb-2 uppercase" placeholder="Code" value={code} onChange={e => setCode(e.target.value.toUpperCase())} />
+          <button onClick={() => onJoin(code)} className="bg-green-500 text-white p-2 w-full rounded">Join</button>
+        </div>
+      </div>
+    );
+  };
+
+  const OrganizerRoom = ({ roomCode, participants, leaderboard, currentQuestion, timeLeft, onStart, onForceNext, quizEnded, finalLeaderboard, onExit }) => {
+    if (quizEnded) {
+      return (
+        <div className="p-6">
+          <h2 className="text-2xl">Quiz Ended!</h2>
+          <Leaderboard data={finalLeaderboard} />
+          <button onClick={onExit} className="mt-4 bg-blue-500 text-white p-2 rounded">Exit</button>
+        </div>
+      );
+    }
+    return (
+      <div className="p-6">
+        <div className="flex justify-between">
+          <h2 className="text-xl">Organizer Room: {roomCode}</h2>
+          <button onClick={onExit} className="bg-gray-500 text-white p-1 rounded">Exit</button>
+        </div>
+        <div className="grid grid-cols-3 gap-4 mt-4">
+          <div className="col-span-2 bg-white p-4 rounded shadow">
+            {!currentQuestion
+              ? <div>Waiting to start... <button onClick={onStart} className="bg-green-600 text-white p-2 rounded ml-4">Start Quiz</button></div>
+              : <div>
+                  <h3 className="font-bold">Current Question</h3>
+                  <p>{currentQuestion.text}</p>
+                  {currentQuestion.image_url && <img src={currentQuestion.image_url} className="h-32" />}
+                  <p>Time left: {timeLeft}s</p>
+                  <button onClick={onForceNext} className="bg-yellow-500 p-2 rounded mt-2">Next Question →</button>
+                </div>
+            }
+          </div>
+          <div className="bg-white p-4 rounded shadow">
+            <h3 className="font-bold">Participants ({participants.length})</h3>
+            <ul>{participants.map(p => <li key={p.name}>{p.name} - {p.score} pts</li>)}</ul>
+            <h3 className="font-bold mt-2">Leaderboard</h3>
+            <Leaderboard data={leaderboard} />
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  // FIX: ParticipantRoom теперь внешний компонент — state не сбрасывается при ре-рендере App
+  const ParticipantRoom = ({ roomCode, currentQuestion, timeLeft, leaderboard, onSubmit, answerFeedback, quizEnded, finalLeaderboard, onExit }) => {
+    const [selected, setSelected] = useState([]);
+    const [answered, setAnswered] = useState(false);
+    const prevQuestionIdRef = useRef(null);
+
+    useEffect(() => {
+      if (currentQuestion && currentQuestion.id !== prevQuestionIdRef.current) {
+        setSelected([]);
+        setAnswered(false);
+        prevQuestionIdRef.current = currentQuestion.id;
+      }
+    }, [currentQuestion]);
+
+    const handleSelect = (optId) => {
+      if (answered) return;
+      if (currentQuestion?.type === 'single') {
+        setSelected([optId]);
+      } else {
+        setSelected(prev => prev.includes(optId) ? prev.filter(id => id !== optId) : [...prev, optId]);
+      }
+    };
+
+    const submit = () => {
+      if (selected.length === 0 || answered) return;
+      onSubmit(currentQuestion.id, selected);
+      setAnswered(true);
+    };
+
+    if (quizEnded) {
+      return (
+        <div className="p-6">
+          <h2 className="text-2xl">Quiz Finished!</h2>
+          <Leaderboard data={finalLeaderboard} />
+          <button onClick={onExit} className="mt-4 bg-blue-500 text-white p-2 rounded">Exit</button>
+        </div>
+      );
+    }
+    if (!currentQuestion) {
+      return (
+        <div className="p-6">
+          <h2>Waiting for quiz to start... Room: {roomCode}</h2>
+          <button onClick={onExit} className="bg-gray-500 text-white p-2 rounded mt-4">Exit</button>
+        </div>
+      );
+    }
+    return (
+      <div className="p-6">
+        <div className="flex justify-between">
+          <h2>Room: {roomCode}</h2>
+          <button onClick={onExit} className="bg-gray-500 text-white p-2 rounded">Exit</button>
+        </div>
+        <div className="grid grid-cols-3 gap-4 mt-4">
+          <div className="col-span-2 bg-white p-6 rounded shadow">
+            <div className="text-right text-red-600 font-bold">Time: {timeLeft}s</div>
+            <h3 className="text-xl">{currentQuestion.text}</h3>
+            {currentQuestion.image_url && <img src={currentQuestion.image_url} className="my-2 max-h-48" alt="question" />}
+            <div className="mt-4">
+              {currentQuestion.options.map(opt => (
+                <div key={opt.id} className="flex items-center gap-2 mb-2">
+                  <input
+                    type={currentQuestion.type === 'single' ? 'radio' : 'checkbox'}
+                    name={`q${currentQuestion.id}`}
+                    value={opt.id}
+                    checked={selected.includes(opt.id)}
+                    onChange={() => handleSelect(opt.id)}
+                    disabled={answered}
+                  />
+                  <label>{opt.text}</label>
+                </div>
+              ))}
+            </div>
+            {!answered && (
+              <button onClick={submit} className="bg-blue-600 text-white p-2 rounded mt-4">Submit Answer</button>
+            )}
+            {answerFeedback && (
+              <div className={`mt-4 p-2 ${answerFeedback.isCorrect ? 'bg-green-200' : 'bg-red-200'}`}>
+                {answerFeedback.isCorrect
+                  ? `Correct! +${answerFeedback.pointsEarned}`
+                  : `Wrong!${answerFeedback.correctAnswerInfo ? ` Correct answer: ${answerFeedback.correctAnswerInfo}` : ''}`}
+              </div>
+            )}
+          </div>
+          <div className="bg-white p-4 rounded shadow">
+            <h3 className="font-bold">Leaderboard</h3>
+            <Leaderboard data={leaderboard} />
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const HistoryView = ({ history, onBack }) => {
+    if (!history) return <div>Loading...</div>;
+    return (
+      <div className="p-6">
+        <button onClick={onBack} className="text-blue-500">← Back</button>
+        <h2 className="text-xl mt-4">Participated</h2>
+        <ul>{history.participated?.map((p, i) => <li key={i}>{p.title} - {p.total_points} pts, Rank #{p.rank}</li>)}</ul>
+        <h2 className="text-xl mt-4">Organized</h2>
+        <ul>{history.organized?.map((o, i) => <li key={i}>{o.title} (code: {o.room_code}) - {o.status}</li>)}</ul>
+      </div>
+    );
+  };
+
+  // ─── App: только state и логика, никаких компонентов внутри ───────────────
+
+  const App = () => {
+    const [token, setToken] = useState(localStorage.getItem('token'));
+    const [user, setUser] = useState(JSON.parse(localStorage.getItem('user') || 'null'));
+    const [view, setView] = useState(() => localStorage.getItem('token') ? 'dashboard' : 'login');
+    const [socket, setSocket] = useState(null);
+    const [roomCode, setRoomCode] = useState(null);
+    const [currentQuestion, setCurrentQuestion] = useState(null);
+    const [leaderboard, setLeaderboard] = useState([]);
+    const [timeLeft, setTimeLeft] = useState(0);
+    const [quizEnded, setQuizEnded] = useState(false);
+    const [finalLeaderboard, setFinalLeaderboard] = useState([]);
+    const [participants, setParticipants] = useState([]);
+    const [answerFeedback, setAnswerFeedback] = useState(null);
+    const [myQuizzes, setMyQuizzes] = useState([]);
+    const [history, setHistory] = useState(null);
+    const [creatingRoom, setCreatingRoom] = useState(false);
+
+    // FIX: таймер хранится в ref — не вызывает ре-рендер, правильно очищается
+    const timerIntervalRef = useRef(null);
+
+    useEffect(() => {
+      if (token && user) {
+        const newSocket = io(API_URL, { auth: { token } });
+        setSocket(newSocket);
+        return () => newSocket.close();
+      }
+    }, [token]);
+
+    useEffect(() => {
+      if (!socket) return;
+
+      socket.on('participantsUpdate', (parts) => setParticipants(parts));
+      socket.on('quizStarted', () => {});
+      socket.on('newQuestion', ({ question, timeLimit }) => {
+        // FIX: очищаем предыдущий интервал перед созданием нового
+        if (timerIntervalRef.current) clearInterval(timerIntervalRef.current);
+
+        setCurrentQuestion(question);
+        setTimeLeft(timeLimit);
+        setAnswerFeedback(null);
+
+        timerIntervalRef.current = setInterval(() => {
+          setTimeLeft(prev => {
+            if (prev <= 1) {
+              clearInterval(timerIntervalRef.current);
+              timerIntervalRef.current = null;
+              return 0;
+            }
+            return prev - 1;
+          });
+        }, 1000);
+      });
+      socket.on('leaderboardUpdate', (lb) => setLeaderboard(lb));
+      socket.on('answerResult', ({ isCorrect, pointsEarned, correctAnswerInfo }) => {
+        setAnswerFeedback({ isCorrect, pointsEarned, correctAnswerInfo });
+      });
+      socket.on('quizEnded', ({ leaderboard: final }) => {
+        if (timerIntervalRef.current) clearInterval(timerIntervalRef.current);
+        setQuizEnded(true);
+        setFinalLeaderboard(final);
+      });
+
+      return () => {
+        socket.off('participantsUpdate');
+        socket.off('quizStarted');
+        socket.off('newQuestion');
+        socket.off('leaderboardUpdate');
+        socket.off('answerResult');
+        socket.off('quizEnded');
+      };
+    }, [socket]);
+
+    const handleLogin = async (email, password) => {
+      const res = await fetch(`${API_URL}/api/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password })
+      });
+      const data = await res.json();
+      if (data.token) {
+        localStorage.setItem('token', data.token);
+        localStorage.setItem('user', JSON.stringify(data.user));
+        setToken(data.token);
+        setUser(data.user);
+        setView('dashboard');
+      } else alert(data.error);
+    };
+
+    const handleRegister = async (email, password, name, role) => {
+      const res = await fetch(`${API_URL}/api/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password, name, role })
+      });
+      if (res.ok) alert('Registered! Please login');
+      else alert('Error');
+    };
+
+    const logout = () => {
+      localStorage.clear();
+      if (timerIntervalRef.current) clearInterval(timerIntervalRef.current);
+      setToken(null);
+      setUser(null);
+      setView('login');
+      if (socket) socket.close();
+    };
+
+    const loadMyQuizzes = async () => {
+      const res = await fetch(`${API_URL}/api/my-quizzes`, { headers: { 'Authorization': `Bearer ${token}` } });
+      if (res.ok) setMyQuizzes(await res.json());
+    };
+
+    const createRoomForQuiz = (quizId) => {
+      if (!socket || creatingRoom) return;
+      setCreatingRoom(true);
+      socket.emit('createRoom', { quizId }, (response) => {
+        setCreatingRoom(false);
+        if (response.roomCode) {
+          setRoomCode(response.roomCode);
+          setView('organizerRoom');
+        } else alert(response.error || 'Failed to create room');
+      });
+    };
+
+    const joinRoom = (code) => {
+      socket.emit('joinRoom', { roomCode: code }, (response) => {
+        if (response.success) {
+          setRoomCode(code);
+          if (response.currentQuestion) setCurrentQuestion(response.currentQuestion);
+          setView('participantRoom');
+        } else alert(response.error);
+      });
+    };
+
+    const startQuiz = () => socket.emit('startQuiz', { roomCode });
+
+    const submitAnswer = useCallback((questionId, selectedIds) => {
+      socket.emit('submitAnswer', { roomCode, questionId, selectedOptionIds: selectedIds });
+    }, [socket, roomCode]);
+
+    const forceNext = () => socket.emit('forceNextQuestion', { roomCode });
+
+    const exitRoom = () => {
+      if (timerIntervalRef.current) clearInterval(timerIntervalRef.current);
+      setView('dashboard');
+      setRoomCode(null);
+      setQuizEnded(false);
+      setCurrentQuestion(null);
+      setLeaderboard([]);
+      setParticipants([]);
+      setAnswerFeedback(null);
+      setTimeLeft(0);
+    };
+
+    // Dashboard определён здесь как обычный JSX, не как компонент
+    if (view === 'login') return <Login onLogin={handleLogin} onRegister={handleRegister} />;
+
+    if (view === 'dashboard') return (
+      <div className="p-6">
+        <div className="flex justify-between">
+          <h1 className="text-2xl">Hello, {user?.name} ({user?.role})</h1>
+          <button onClick={logout} className="bg-red-500 text-white p-2 rounded">Logout</button>
+        </div>
+        <div className="grid grid-cols-2 gap-4 mt-6">
+          {user?.role === 'organizer' && (
+            <>
+              <button onClick={() => setView('createQuiz')} className="bg-blue-500 text-white p-4 rounded">Create New Quiz</button>
+              <button onClick={async () => { await loadMyQuizzes(); setView('myQuizzes'); }} className="bg-green-500 text-white p-4 rounded">My Quizzes</button>
+            </>
+          )}
+          <button onClick={() => setView('joinRoom')} className="bg-purple-500 text-white p-4 rounded">Join a Quiz Room</button>
+          <button onClick={async () => {
+            const res = await fetch(`${API_URL}/api/history`, { headers: { 'Authorization': `Bearer ${token}` } });
+            setHistory(await res.json());
+            setView('history');
+          }} className="bg-gray-500 text-white p-4 rounded">My History</button>
+        </div>
+      </div>
+    );
+
+    if (view === 'createQuiz') return (
+      <QuizCreator token={token} apiUrl={API_URL} onBack={() => setView('dashboard')} onSaved={() => setView('dashboard')} />
+    );
+
+    if (view === 'myQuizzes') return (
+      <div className="p-6">
+        <button onClick={() => setView('dashboard')} className="text-blue-500 mb-4">← Back</button>
+        <h2 className="text-2xl mb-4">Your Quizzes</h2>
+        {myQuizzes.length === 0
+          ? <p>No quizzes yet. Create one first.</p>
+          : <div className="grid gap-4">
+              {myQuizzes.map(quiz => (
+                <div key={quiz.id} className="bg-white p-4 rounded shadow flex justify-between items-center">
+                  <div>
+                    <h3 className="font-bold">{quiz.title}</h3>
+                    <p className="text-sm text-gray-600">Category: {quiz.category || 'Any'} | Time per question: {quiz.time_per_question}s</p>
+                  </div>
+                  <button
+                    onClick={() => createRoomForQuiz(quiz.id)}
+                    disabled={creatingRoom}
+                    className="bg-indigo-600 text-white px-4 py-2 rounded hover:bg-indigo-700"
+                  >
+                    {creatingRoom ? 'Creating...' : 'Start room'}
+                  </button>
+                </div>
+              ))}
+            </div>
+        }
+      </div>
+    );
+
+    if (view === 'joinRoom') return <JoinRoom onJoin={joinRoom} onBack={() => setView('dashboard')} />;
+
+    if (view === 'organizerRoom') return (
+      <OrganizerRoom
+        roomCode={roomCode}
+        participants={participants}
+        leaderboard={leaderboard}
+        currentQuestion={currentQuestion}
+        timeLeft={timeLeft}
+        onStart={startQuiz}
+        onForceNext={forceNext}
+        quizEnded={quizEnded}
+        finalLeaderboard={finalLeaderboard}
+        onExit={exitRoom}
+      />
+    );
+
+    if (view === 'participantRoom') return (
+      <ParticipantRoom
+        roomCode={roomCode}
+        currentQuestion={currentQuestion}
+        timeLeft={timeLeft}
+        leaderboard={leaderboard}
+        onSubmit={submitAnswer}
+        answerFeedback={answerFeedback}
+        quizEnded={quizEnded}
+        finalLeaderboard={finalLeaderboard}
+        onExit={exitRoom}
+      />
+    );
+
+    if (view === 'history') return <HistoryView history={history} onBack={() => setView('dashboard')} />;
+
+    return <div>Loading...</div>;
+  };
+
+  ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
